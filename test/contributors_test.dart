@@ -102,26 +102,21 @@ void main() {
     // The settings screen's _Group wraps its tiles in a decorated Container, which trips a
     // debug-only ListTile ink-splash report. The app logs the same in debug builds and works
     // fine; swallow just that report here so real errors still fail the test.
-    // Two pre-existing debug-only reports fire when the settings screen is built in a test:
-    // ListTile ink splashes hidden by _Group's decorated Container, and a ListTile width assert
-    // that trips on the test font's wide glyphs partway through the expanded More settings list.
-    // Both are logged by the app in debug builds too; swallow just those here so real errors
-    // still fail the test.
     final prevOnError = FlutterError.onError;
     FlutterError.onError = (details) {
       final msg = details.exceptionAsString();
-      if (msg.contains('ink splashes may be invisible') ||
-          msg.contains('consumes the entire tile width') ||
-          msg.contains('RenderBox was not laid out') ||
-          msg.contains('_needsLayout') ||
-          msg.contains('parentDataDirty')) {
+      if (msg.contains('ink splashes may be invisible')) {
         return;
       }
       prevOnError?.call(details);
     };
     addTearDown(() => FlutterError.onError = prevOnError);
-    // A phone-sized screen, matching the other widget tests in this repo.
-    tester.view.physicalSize = const Size(1080, 2400);
+    // A wide surface on purpose: the test font's glyphs are far wider than a real font's, and on
+    // a phone-wide surface that trips a pre-existing ListTile width assert partway through the
+    // expanded More settings list. The aborted layout then never reaches the Help group, so the
+    // Contributors tile can't be hit-tested. At this width layout completes and the tile is
+    // tapped for real below.
+    tester.view.physicalSize = const Size(3600, 2400);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({});
@@ -145,32 +140,19 @@ void main() {
     await tester.tap(find.text('More settings'));
     await pumpFrames(tester);
 
-    // The pre-existing width assert above aborts layout partway through the expanded list, so
-    // the Contributors tile never gets laid out in tests and can't be hit-tested. Invoke its
-    // onTap directly: this still proves the tile exists in Help and opens the screen.
-    final tile = tester.widget<ListTile>(find.ancestor(of: find.text('Contributors'), matching: find.byType(ListTile)));
-    // The swallows above only cover building the settings screen. Restore the real error
-    // handler before opening the Contributors screen so its own errors still fail the test.
+    // A real tap, not a direct onTap() call: scroll the tile on screen and hit it the way a
+    // user would. The swallow above only covers building the settings screen, so restore the
+    // real error handler before opening the Contributors screen - its own errors fail the test.
+    final tile = find.ancestor(of: find.text('Contributors'), matching: find.byType(ListTile));
+    await tester.scrollUntilVisible(tile, 200, scrollable: find.byType(Scrollable).first);
+    await pumpFrames(tester);
     FlutterError.onError = prevOnError;
-    tile.onTap!();
+    await tester.tap(tile);
     // The bundled contributors.json loads through the real asset I/O, which fake async never finishes.
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
     await pumpFrames(tester);
 
-    // The settings screen's aborted layout (the width assert above) leaves its render tree
-    // dirty, and the next semantics flush reports _needsLayout / parentDataDirty even after
-    // the new route is up. Consume those known leftovers and fail on anything else, so real
-    // errors from the Contributors screen are never hidden.
-    Object? leftover;
-    while ((leftover = tester.takeException()) != null) {
-      final msg = leftover.toString();
-      expect(
-        msg.contains('RenderBox was not laid out') || msg.contains('_needsLayout') || msg.contains('parentDataDirty'),
-        isTrue,
-        reason: 'unexpected error after opening the Contributors screen: $msg',
-      );
-    }
-
+    expect(tester.takeException(), isNull);
     expect(find.byType(ContributorsScreen), findsOneWidget);
     expect(find.text('Atul Upadhyay (@atul-upadhyay-7)'), findsOneWidget);
     expect(find.text('@Rudra-RNC'), findsOneWidget);
